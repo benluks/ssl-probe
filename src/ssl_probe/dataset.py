@@ -167,7 +167,7 @@ class FrameDataset(IterableDataset):
         self.shuffle = shuffle
 
         self.frame_lengths = [
-            self._estimate_reference_frames(sample.path) for sample in self.base_dataset.rows
+            self._sample_reference_frames(sample) for sample in self.base_dataset.rows
         ]
 
     def _smile_store(self, sample: AudioSample) -> SmileParquetStore:
@@ -232,6 +232,16 @@ class FrameDataset(IterableDataset):
                 "for frame-level probing."
             )
         return float(frame_hz)
+
+    def _sample_reference_frames(self, sample) -> int:
+        """Budget annotated clips using their bounds, not the parent recording."""
+        start = getattr(sample, "start", None) or 0.0
+        end = getattr(sample, "end", None)
+        if end is not None:
+            return max(1, round((end - start) * self.content_frame_hz))
+        return max(
+            1, self._estimate_reference_frames(sample.path) - round(start * self.content_frame_hz)
+        )
 
     def _estimate_reference_frames(self, path) -> int:
         """Estimate encoder frames from audio duration for batch budgeting."""

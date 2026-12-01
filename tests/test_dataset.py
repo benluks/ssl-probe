@@ -201,3 +201,22 @@ def test_multiple_split_smile_stores(tmp_path, monkeypatch):
     )
     assert dataset._smile_store(rows[0]).smile_root == root / "train-clean-100"
     assert dataset._smile_store(rows[1]).smile_root == root / "train-clean-360"
+
+
+def test_manifest_segments_budget_clip_duration_without_probing_parent(tmp_path, monkeypatch):
+    manifest = tmp_path / "segments.csv"
+    manifest.write_text("utt_id,path,split,start,end\nclip,/source/video.mp4,,97.713,100.793\n")
+
+    def unexpected_probe(*args, **kwargs):
+        pytest.fail("Bounded segments must not probe the parent recording for batching")
+
+    monkeypatch.setattr(FrameDataset, "_estimate_reference_frames", unexpected_probe)
+    dataset = FrameDataset(
+        content_encoder=FakeContentEncoder(),
+        target=TARGETS["jitter"],
+        manifest_path=manifest,
+        smile_root=tmp_path,
+    )
+    assert dataset.frame_lengths == [154]
+    assert dataset.base_dataset.rows[0].start == 97.713
+    assert dataset.base_dataset.rows[0].end == 100.793

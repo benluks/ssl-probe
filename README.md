@@ -556,3 +556,64 @@ Run the same targets/options on each store and compare the JSON reports. Check
 feature set/level; metadata absent from legacy stores cannot establish parity.
 Conflicting settings within one store are rejected. Wider spread can also reflect
 recording conditions; predictability on unseen speakers requires a later probe.
+
+### Train the frozen jitter reference on an indexed dataset
+
+The best completed weighted-layer frozen jitter reference by logged final
+validation CCC is SPEAR, context 7: run
+[19p0z4sr](https://wandb.ai/benluks-inesc-inesc-id/ssl-probe/runs/19p0z4sr)
+(CCC 0.5372, R² 0.3712). This is distinct from encoder-fine-tuning results.
+
+Prepare an explicit participant-disjoint split from a trusted dataset YAML and
+existing feature store:
+
+```bash
+uv run ssl-probe prepare-split \
+  --dataset-config /path/to/dataset.yaml \
+  --smile-root features/opensmile/indexed_speech \
+  --target jitter --group-resource spkid \
+  --folds 20 --fold 0 --seed 115 \
+  --out-dir outputs/partitions/indexed_jitter
+```
+
+This instantiates metadata only (configured boundary audits may still invoke
+ffprobe). It reads saved targets, excludes missing feature files and samples
+with no target-valid frames, then assigns complete resolved identities to folds
+using Quick Convert's grouped fold assignment. The default first fold is held
+out, approximately 5% of retained segments; it is not stratified by condition,
+sex or age, and does not guarantee equal speaker counts or hours. Read/schema
+errors fail explicitly. Both nonempty manifests preserve exact segment bounds
+and feature-store-relative IDs. `split_audit.json` records exclusions, source
+config hash, identities, assignments, leakage check, hours and valid source-frame
+counts. Review it before training. It does not test decoding or guarantee a
+context window exists for every valid source frame.
+
+Train with the reference architecture and optimization settings:
+
+```bash
+bash scripts/run_jitter_reference.sh \
+  indexed_speech outputs/partitions/indexed_jitter \
+  features/opensmile/indexed_speech
+```
+
+The encoder stays frozen. The script trains a fresh weighted layer sum and a
+512-unit GELU probe, context 7, frame batch 256, inference budget 2560, LR 0.001,
+weight decay 0.0001, 5% warmup, seed 115, 10,000 updates and validation every
+2,000 steps. Jitter uses the existing positive mask and log1p transform. Target
+standardization is fitted on **this training partition**, never copied from the
+reference or estimated on held-out data. W&B logging uses project `ssl-probe`;
+set `WANDB_ENTITY` to the desired entity. The existing SPEAR adapter obtains its
+pretrained checkpoint and required remote model implementation as usual.
+
+Use `DRY_RUN=1` to print the command. `MAX_STEPS`, `VAL_CHECK_INTERVAL` and
+`INFERENCE_FRAME_BUDGET` can be overridden for a bounded smoke run; use a
+separate fourth positional output directory so smoke outputs remain distinct.
+These overrides change the reference conditions and are logged as actual args.
+The configured manifest and feature roots must be available on the training
+machine. Bounded segment budgets use clip duration without probing the entire
+parent recording. No full-dataset SSL encoding cache is required.
+
+Compare validation CCC, R² and train/validation trajectories at matched optimizer
+updates against the reference. Dataset/speaker partitions differ, so higher
+scores alone do not establish that individual clinical attributes are better
+preserved or that the encoder improved.
