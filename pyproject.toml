@@ -16,7 +16,7 @@ dependencies = [
     "opensmile>=2.6.0",
     "pandas>=2.0",
     "pyarrow>=15.0",
-    "quick-convert[training,transformers] @ git+https://github.com/benluks/quick-convert.git",
+    "quick-convert[training,transformers] @ git+https://github.com/benluks/quick-convert.git@92a3914e1c94266424b6bebb91a4805a450b739b",
     "scipy>=1.17.1",
     "torch==2.6",
     "torchaudio==2.6",

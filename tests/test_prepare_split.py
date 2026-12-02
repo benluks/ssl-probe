@@ -1,12 +1,11 @@
 import csv
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
-from quick_convert.data import MetadataSample
+from quick_convert.data import BaseDataset, MetadataSample
 from quick_convert.data.resources import ResourceCollection, ResourceRef
 
 from ssl_probe.commands import prepare_split
@@ -51,7 +50,7 @@ def test_prepares_disjoint_manifest_roundtrip_with_eligibility_audit(tmp_path, m
 
     def metadata_only(config, **kwargs):
         assert kwargs == {"load": []}
-        return SimpleNamespace(rows=rows)
+        return BaseDataset(rows=rows, load=[])
 
     monkeypatch.setattr(prepare_split, "instantiate", metadata_only)
     out = tmp_path / "split"
@@ -160,3 +159,96 @@ def test_reference_launcher_reproduces_frozen_jitter_settings(tmp_path):
     assert args.batch_mode == "frames"
     assert (args.target, args.target_normalization) == ("jitter", "standardize")
     assert (args.max_steps, args.val_check_interval, args.seed) == (10000, 2000, 115)
+
+
+def test_quantile_balance_compares_all_folds_and_freezes_assignments(tmp_path, monkeypatch):
+    rows = [row(tmp_path, f"g{index:02}", f"g{index:02}") for index in range(60)]
+    root = tmp_path / "features"
+    root.mkdir()
+    for index, item in enumerate(rows):
+        value = [0.001, 0.01, 0.2][index % 3]
+        pd.DataFrame({TARGETS["jitter"].source: [value] * 100}).to_parquet(
+            root / f"{item.utt_id}.parquet"
+        )
+    monkeypatch.setattr(
+        prepare_split, "instantiate", lambda config, **kwargs: BaseDataset(rows=rows, load=[])
+    )
+    config = tmp_path / "dataset.yaml"
+    config.write_text("dataset: {}\n")
+    out = tmp_path / "balanced"
+    args = [
+        "--dataset-config",
+        str(config),
+        "--smile-root",
+        str(root),
+        "--target",
+        "jitter",
+        "--folds",
+        "5",
+        "--seed",
+        "7",
+        "--balance",
+        "quantiles",
+        "--out-dir",
+        str(out),
+    ]
+    prepare_split.main(args)
+    report = json.loads((out / "split_audit.json").read_text())
+    audit = report["distribution_balance"]
+    assert audit["boundaries_exact"]
+    assert len(audit["valid_target_sha256"]) == 64
+    assert audit["global_bin_counts"] == [2000, 2000, 2000]
+    assert audit["selected"]["objective"] < audit["count_baseline"]["objective"]
+    assert audit["selected"]["max_cdf_gap_at_cuts"] == pytest.approx(0)
+    assert audit["count_baseline"]["max_cdf_gap_at_cuts"] > 0
+    assert sum(fold["valid_frames"] for fold in audit["selected"]["folds"]) == 6000
+    assert all(fold["groups"] == 12 for fold in audit["selected"]["folds"])
+    assert not any(
+        item["insufficient_groups_for_all_folds"] for item in audit["selected"]["bin_support"]
+    )
+    assignment = report["group_assignments"]
+    prepare_split.main(args)
+    assert json.loads((out / "split_audit.json").read_text())["group_assignments"] == assignment
+
+
+def test_clac_config_materializes_filename_identity_without_decoding(tmp_path, monkeypatch):
+    import torchaudio
+    from hydra.utils import instantiate
+    from omegaconf import OmegaConf
+
+    directory = tmp_path / "max_phonation"
+    directory.mkdir()
+    (directory / "spk1.wav").touch()
+    monkeypatch.setenv("QUICK_CONVERT_CLAC_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        torchaudio,
+        "load",
+        lambda *args, **kwargs: pytest.fail("Decoded audio during metadata preparation"),
+    )
+    path = Path(__file__).resolve().parents[1] / "configs/datasets/clac_max_phonation.yaml"
+    dataset = instantiate(OmegaConf.load(path).dataset, load=[])
+    assert dataset[0].utt_id == "max_phonation/spk1"
+    assert dataset[0].resources["spkid"].value == "spk1"
+
+
+@pytest.mark.parametrize(
+    "percentiles", [[1, 50, 100], [0, 100, 99], [0, 50, 50, 100], [0, float("nan"), 100]]
+)
+def test_bad_percentile_grids(percentiles):
+    with pytest.raises(SystemExit):
+        prepare_split.parse_args(
+            [
+                "--dataset-config",
+                "data.yaml",
+                "--smile-root",
+                "features",
+                "--target",
+                "jitter",
+                "--out-dir",
+                "out",
+                "--balance",
+                "quantiles",
+                "--percentiles",
+                *map(str, percentiles),
+            ]
+        )
