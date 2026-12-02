@@ -23,6 +23,7 @@ from ssl_probe.commands.train import (
         ("diagnose-frozen", "--help"),
         ("correlate", "--help"),
         ("feature-stats", "--help"),
+        ("prepare-split", "--help"),
         ("precompute", "opensmile", "--help"),
         ("precompute", "knnvc", "--help"),
         ("precompute", "speaker-stats", "--help"),

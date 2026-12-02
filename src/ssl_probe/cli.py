@@ -4,6 +4,7 @@ import runpy
 import sys
 
 COMMANDS = {
+    ("prepare-split",): "ssl_probe.commands.prepare_split",
     ("feature-stats",): "ssl_probe.commands.feature_stats",
     ("diagnose-frozen",): "ssl_probe.commands.diagnose_frozen",
     ("evaluate",): "ssl_probe.commands.evaluate",
@@ -19,7 +20,7 @@ def main() -> None:
     args = sys.argv[1:]
     if not args or args[0] in {"-h", "--help"}:
         print(
-            "usage: ssl-probe {train,evaluate,diagnose-frozen,correlate,feature-stats,precompute} ..."
+            "usage: ssl-probe {train,evaluate,diagnose-frozen,correlate,feature-stats,prepare-split,precompute} ..."
         )
         print("\ncommands:")
         print("  train")
@@ -27,6 +28,7 @@ def main() -> None:
         print("  diagnose-frozen")
         print("  correlate")
         print("  feature-stats")
+        print("  prepare-split")
         print("  precompute opensmile")
         print("  precompute knnvc")
         print("  precompute speaker-stats")

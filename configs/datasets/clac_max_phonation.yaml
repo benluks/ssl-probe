@@ -1,0 +1,12 @@
+# Participant identity follows CLAC's filename-stem convention.
+dataset:
+  _target_: quick_convert.data.loading.load_dataset
+  name: clac
+  root: ${oc.env:QUICK_CONVERT_CLAC_ROOT}
+  splits: [max_phonation]
+  load: []
+  additional_resource_providers:
+    - _target_: quick_convert.data.resources.TemplateResourceProvider
+      name: spkid
+      kind: text
+      template: "{path.stem}"
