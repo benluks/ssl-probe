@@ -623,7 +623,8 @@ preserved or that the encoder improved.
 For CLAC sustained vowels, use the tracked metadata recipe and existing targets:
 
 ```bash
-export QUICK_CONVERT_CLAC_ROOT=/path/to/clac
+# Defaults to /cfs/collections; set once if your collections live elsewhere.
+export QUICK_CONVERT_DATA_ROOT=/cfs/collections
 uv run ssl-probe prepare-split \
   --dataset-config configs/datasets/clac_max_phonation.yaml \
   --smile-root features/opensmile/clac \
@@ -631,6 +632,12 @@ uv run ssl-probe prepare-split \
   --folds 20 --fold 0 --seed 115 \
   --out-dir outputs/partitions/clac_max_phonation_jitter_balanced
 ```
+
+The recipe resolves CLAC as `$QUICK_CONVERT_DATA_ROOT/clac/CLAC-Dataset`.
+On the cluster, the default collection root is `/cfs/collections`, so no export
+is needed. `QUICK_CONVERT_CLAC_ROOT` can override the full CLAC path for a
+nonstandard layout. These environment variables can be set once in your shell
+startup file; the recipe derives the dataset path on each run.
 
 The default remains `--balance segments`. Quantile mode reads saved target
 columns twice without decoding audio. A seeded uniform frame sample estimates

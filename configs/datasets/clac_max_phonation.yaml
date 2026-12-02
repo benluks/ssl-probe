@@ -1,8 +1,11 @@
+# Shared collection root; override once with QUICK_CONVERT_DATA_ROOT.
+data_root: ${oc.env:QUICK_CONVERT_DATA_ROOT,/cfs/collections}
+
 # Participant identity follows CLAC's filename-stem convention.
 dataset:
   _target_: quick_convert.data.loading.load_dataset
   name: clac
-  root: ${oc.env:QUICK_CONVERT_CLAC_ROOT}
+  root: ${oc.env:QUICK_CONVERT_CLAC_ROOT,${data_root}/clac/CLAC-Dataset}
   splits: [max_phonation]
   load: []
   additional_resource_providers:
