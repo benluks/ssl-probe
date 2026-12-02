@@ -617,3 +617,46 @@ Compare validation CCC, R² and train/validation trajectories at matched optimiz
 updates against the reference. Dataset/speaker partitions differ, so higher
 scores alone do not establish that individual clinical attributes are better
 preserved or that the encoder improved.
+
+### Balance target distributions across participant-disjoint folds
+
+For CLAC sustained vowels, use the tracked metadata recipe and existing targets:
+
+```bash
+export QUICK_CONVERT_CLAC_ROOT=/path/to/clac
+uv run ssl-probe prepare-split \
+  --dataset-config configs/datasets/clac_max_phonation.yaml \
+  --smile-root features/opensmile/clac \
+  --target jitter --balance quantiles \
+  --folds 20 --fold 0 --seed 115 \
+  --out-dir outputs/partitions/clac_max_phonation_jitter_balanced
+```
+
+The default remains `--balance segments`. Quantile mode reads saved target
+columns twice without decoding audio. A seeded uniform frame sample estimates
+shared percentile boundaries (default: 0, 10, 25, 50, 75, 90, 95, 99, 100), then a
+second pass counts every valid frame in the resulting bins. Tied boundaries
+collapse; equal values stay together. `--quantile-samples` controls the sampling
+budget. Keep the feature store unchanged while preparing splits; a fingerprint
+check rejects changed target values between passes.
+
+Quick Convert assigns whole participants using their additive bin histograms,
+valid-frame totals and participant counts. Each active bin shares the histogram
+component's weight equally; frame and participant totals each receive one
+component's weight. The heuristic improves or matches the segment-balanced
+initialization's weighted relative-load objective. It cannot guarantee identical
+distributions or improve every separate metric.
+
+`split_audit.json` includes all fold assignments, exact bin counts and CDFs at
+those shared boundaries, the original segment-balanced comparison, and bins
+with fewer contributing participants than folds. That last check is a necessary
+feasibility check, not proof that balance is achievable. Sampled boundaries do
+not make these CDF comparisons a full Kolmogorov–Smirnov test. Inspect the audit,
+then freeze the manifests before comparing models. This is target-informed
+stratification; target normalization still fits only the training partition.
+The CLAC recipe groups recordings by the dataset's participant filename stem.
+Verify that convention against any locally renamed recordings before training.
+
+After reviewing the audit, the same reference training script accepts the new
+partition directory. No target extraction or SSL encoding rerun is needed to
+prepare these folds.
