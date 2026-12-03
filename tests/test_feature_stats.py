@@ -96,10 +96,8 @@ def test_parquet_audit_ignores_timestamps_and_handles_missing_schema(tmp_path):
 
 
 def test_dataset_grouping_uses_resources_without_audio_loading(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     from hydra import utils
-    from quick_convert.data import MetadataSample
+    from quick_convert.data import BaseDataset, MetadataSample
     from quick_convert.data.resources import ResourceCollection, ResourceRef
 
     root = tmp_path / "features"
@@ -119,7 +117,7 @@ def test_dataset_grouping_uses_resources_without_audio_loading(tmp_path, monkeyp
 
     def metadata_only(config, **kwargs):
         assert kwargs["load"] == []
-        return SimpleNamespace(rows=rows)
+        return BaseDataset(rows=rows, load=[])
 
     monkeypatch.setattr(utils, "instantiate", metadata_only)
     config = tmp_path / "data.yaml"
@@ -150,3 +148,98 @@ def test_dataset_grouping_uses_resources_without_audio_loading(tmp_path, monkeyp
 def test_invalid_sampling_and_grouping_arguments(extra):
     with pytest.raises(SystemExit):
         parse_args(["--feature-root", "features", "--out", "stats.json", *extra])
+
+
+def test_joint_strata_preserve_equal_speaker_statistics_and_missing_coverage(tmp_path, monkeypatch):
+    from hydra import utils
+    from quick_convert.data import BaseDataset, MetadataSample
+    from quick_convert.data.resources import ResourceCollection, ResourceRef
+
+    root = tmp_path / "features"
+    root.mkdir()
+    definitions = [
+        ("a1", "a", "treated", "topic", [1.0] * 10),
+        ("a2", "a", "treated", "topic", [3.0]),
+        ("b", "b", "treated", "topic", [10.0]),
+        ("c", "c", "control", "topic", [5.0, float("nan")]),
+        ("missing", "d", "treated", "topic", None),
+        ("invalid", "e", "control", "other", [0.0, float("nan")]),
+        ("empty", "f", "control", "other", []),
+    ]
+    rows = []
+    for name, speaker, cohort, topic, values in definitions:
+        rows.append(
+            MetadataSample(
+                utt_id=name,
+                path=tmp_path / "not-decoded.wav",
+                start=0.0,
+                end=2.0,
+                resources=ResourceCollection.from_refs(
+                    [
+                        ResourceRef(name=key, kind="text", value=value)
+                        for key, value in (("spkid", speaker), ("cohort", cohort), ("topic", topic))
+                    ]
+                ),
+            )
+        )
+        if values is not None:
+            pd.DataFrame({TARGETS["shimmer"].source: values}).to_parquet(root / f"{name}.parquet")
+
+    def metadata_only(config, **kwargs):
+        assert kwargs["load"] == []
+        return BaseDataset(rows=rows, load=[])
+
+    monkeypatch.setattr(utils, "instantiate", metadata_only)
+    config = tmp_path / "dataset.yaml"
+    config.write_text("dataset: {}\n")
+    out = tmp_path / "report.json"
+    args = [
+        "--feature-root",
+        str(root),
+        "--dataset-config",
+        str(config),
+        "--group-resources",
+        "cohort",
+        "topic",
+        "--targets",
+        "shimmer",
+        "--quantile-samples",
+        "20",
+        "--out",
+        str(out),
+    ]
+    main(args)
+    report = json.loads(out.read_text())
+    groups = {(g["resources"]["cohort"], g["resources"]["topic"]): g for g in report["groups"]}
+    treated = groups["treated", "topic"]
+    assert treated["indexed_segments"] == 4
+    assert treated["indexed_speakers"] == 3
+    assert treated["missing_feature_files"] == 1
+    assert treated["readable_files"] == 3
+    assert treated["indexed_bounded_audio_hours"] == pytest.approx(8 / 3600)
+    stats = treated["features"]["shimmer"]
+    assert stats["speakers_with_valid_frames"] == 2
+    assert stats["raw_valid"]["mean"] == pytest.approx(23 / 12)
+    assert stats["speaker_variation"]["raw_valid"]["speaker_equal_mean"] == pytest.approx(
+        (13 / 11 + 10) / 2
+    )
+    assert groups["control", "other"]["features"]["shimmer"]["valid"] == 0
+    assert groups["control", "other"]["empty_files"] == 1
+    assert (
+        sum(g["features"]["shimmer"]["valid"] for g in groups.values())
+        == report["features"]["shimmer"]["valid"]
+    )
+    main(args)
+    assert json.loads(out.read_text()) == report
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--group-resources", "cohort"],
+        ["--dataset-config", "data.yaml", "--group-resources", "cohort", "cohort"],
+    ],
+)
+def test_invalid_stratum_arguments(extra):
+    with pytest.raises(SystemExit):
+        parse_args(["--feature-root", "features", "--out", "report.json", *extra])
