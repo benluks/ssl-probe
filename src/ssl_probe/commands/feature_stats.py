@@ -197,6 +197,12 @@ def parse_args(argv=None):
         help="Regex with one capture group, matched against relative feature IDs.",
     )
     parser.add_argument("--speaker-resource", default="spkid")
+    parser.add_argument(
+        "--group-resources",
+        nargs="+",
+        default=[],
+        help="Dataset resources defining joint strata (requires --dataset-config).",
+    )
     defaults = [
         name
         for name, target in TARGETS.items()
@@ -215,6 +221,10 @@ def parse_args(argv=None):
         parser.error("Sample size and limit must be positive")
     if args.dataset_config and args.splits:
         parser.error("Select partitions in the dataset config rather than --splits")
+    if args.group_resources and not args.dataset_config:
+        parser.error("--group-resources requires --dataset-config")
+    if len(args.group_resources) != len(set(args.group_resources)):
+        parser.error("Group resources must be distinct")
     if len(args.targets) != len(set(args.targets)):
         parser.error("Targets must be distinct")
     if args.speaker_regex:
@@ -238,6 +248,7 @@ def main(argv=None):
             raise ValueError(f"Feature directory does not exist: {directory}")
     files = sorted({path for directory in roots for path in directory.rglob("*.parquet")})
     speaker_map = None
+    group_map, group_index = {}, {}
     missing = []
     if args.dataset_config:
         from hydra.utils import instantiate
@@ -249,7 +260,7 @@ def main(argv=None):
         )
         dataset = instantiate(OmegaConf.load(args.dataset_config).dataset, load=[])
         speaker_map = {}
-        for row in dataset.rows:
+        for row in dataset:
             key = str(utterance_relative_path(row.utt_id, row.split))
             if key in speaker_map:
                 raise ValueError(f"Duplicate feature ID in config: {key}")
@@ -257,6 +268,37 @@ def main(argv=None):
             if not isinstance(speaker, str) or not speaker:
                 raise ValueError(f"Missing speaker identity for {key}")
             speaker_map[key] = speaker
+            if args.group_resources:
+                labels = []
+                for resource in args.group_resources:
+                    value = row.resources[resource].value
+                    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+                        raise ValueError(f"Group resource {resource!r} must be scalar on {key}")
+                    if (isinstance(value, str) and not value.strip()) or (
+                        isinstance(value, float) and not np.isfinite(value)
+                    ):
+                        raise ValueError(f"Missing group resource {resource!r} on {key}")
+                    labels.append(value)
+                group = json.dumps(labels, ensure_ascii=False, allow_nan=False)
+                group_map[key] = group
+                if group not in group_index:
+                    group_index[group] = {
+                        "resources": dict(zip(args.group_resources, labels, strict=True)),
+                        "ids": set(),
+                        "speakers": set(),
+                        "bounded_seconds": 0.0,
+                        "unbounded_segments": 0,
+                    }
+                item = group_index[group]
+                item["ids"].add(key)
+                item["speakers"].add(speaker)
+                if row.start is not None and row.end is not None:
+                    duration = float(row.end - row.start)
+                    if not np.isfinite(duration) or duration < 0:
+                        raise ValueError(f"Invalid segment bounds for {key}")
+                    item["bounded_seconds"] += duration
+                else:
+                    item["unbounded_segments"] += 1
         available = {str(path.relative_to(root).with_suffix("")): path for path in files}
         missing = sorted(speaker_map.keys() - available.keys())
         files = sorted(available[key] for key in speaker_map.keys() & available.keys())
@@ -270,7 +312,15 @@ def main(argv=None):
         target.name: FeatureStats(target, args.quantile_samples, args.seed + index)
         for index, target in enumerate(targets)
     }
+    group_stats = {
+        group: {
+            target.name: FeatureStats(target, args.quantile_samples, args.seed + index)
+            for index, target in enumerate(targets)
+        }
+        for group in sorted(group_index)
+    }
     empty, all_missing, failures = [], [], []
+    read_ok = set()
     metadata = [
         {"path": str(path.relative_to(root)), "settings": json.loads(path.read_text())}
         for directory in roots
@@ -296,6 +346,7 @@ def main(argv=None):
             speaker = match.group(1)
         try:
             frame = pd.read_parquet(path, columns=columns)
+            read_ok.add(key)
             if frame.empty:
                 empty.append(key)
                 continue
@@ -305,9 +356,12 @@ def main(argv=None):
             failures.append({"id": key, "error": str(error)})
             continue
         for target in targets:
-            stats[target.name].update(frame[target.source].to_numpy(), speaker)
+            raw = frame[target.source].to_numpy()
+            stats[target.name].update(raw, speaker)
+            if args.group_resources:
+                group_stats[group_map[key]][target.name].update(raw, speaker)
     report = {
-        "schema_version": 1,
+        "schema_version": 2 if args.group_resources else 1,
         "feature_root": str(root),
         "splits": args.splits,
         "available_files": available_count,
@@ -333,6 +387,36 @@ def main(argv=None):
         ],
         "features": {name: value.report() for name, value in stats.items()},
     }
+    if args.group_resources:
+        scanned = {str(path.relative_to(root).with_suffix("")) for path in files}
+        failed = {item["id"] for item in failures}
+        report["group_resources"] = args.group_resources
+        report["groups"] = []
+        for group, item in sorted(group_index.items()):
+            ids = item["ids"]
+            report["groups"].append(
+                {
+                    "resources": item["resources"],
+                    "indexed_segments": len(ids),
+                    "indexed_speakers": len(item["speakers"]),
+                    "missing_feature_files": len(ids.intersection(missing)),
+                    "scanned_files": len(ids & scanned),
+                    "readable_files": len(ids & read_ok),
+                    "empty_files": len(ids.intersection(empty)),
+                    "read_errors": len(ids & failed),
+                    "indexed_bounded_audio_hours": item["bounded_seconds"] / 3600,
+                    "indexed_unbounded_segments": item["unbounded_segments"],
+                    "features": {
+                        name: value.report() for name, value in group_stats[group].items()
+                    },
+                }
+            )
+        report["notes"] += [
+            "Group resources define joint strata; labels are not verified diagnoses.",
+            "Speakers can occur in several strata; group speaker counts are not additive.",
+            "Each stratum has its own bounded quantile sample; speaker-equal summaries use speakers with valid frames.",
+            "Indexed bounded hours include all indexed segments, including missing features; overlapping intervals are not deduplicated.",
+        ]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(
@@ -341,6 +425,19 @@ def main(argv=None):
     for name, item in report["features"].items():
         value = item["probe_target"]
         print(f"{name}: valid={item['valid_percent']}, mean={value['mean']}, std={value['std']}")
+    for group in report.get("groups", []):
+        print(
+            f"Group {json.dumps(group['resources'], ensure_ascii=False)}: "
+            f"{group['indexed_speakers']} indexed speakers, "
+            f"{group['indexed_bounded_audio_hours']:.3f} bounded hours"
+        )
+        for name, feature in group["features"].items():
+            variation = feature["speaker_variation"].get("raw_valid", {})
+            print(
+                f"  {name}: speakers={feature['speakers_with_valid_frames']}, "
+                f"valid_percent={feature['valid_percent']}, "
+                f"speaker_equal_mean={variation.get('speaker_equal_mean')}"
+            )
     print(f"Saved: {args.out}")
     if failures:
         raise SystemExit(1)

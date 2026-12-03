@@ -556,3 +556,46 @@ Run the same targets/options on each store and compare the JSON reports. Check
 feature set/level; metadata absent from legacy stores cannot establish parity.
 Conflicting settings within one store are rejected. Wider spread can also reflect
 recording conditions; predictability on unseen speakers requires a later probe.
+
+### Compare acoustic targets across metadata groups
+
+Use dataset resources to create joint strata without extracting audio again:
+
+```bash
+uv run ssl-probe feature-stats \
+  --feature-root features/opensmile/indexed_speech \
+  --dataset-config /path/to/dataset.yaml \
+  --speaker-resource spkid \
+  --group-resources cohort condition \
+  --targets jitter shimmer hnr \
+  --out outputs/feature_stats/by_condition.json
+```
+
+The resource names must exist in the trusted dataset config. Multiple names
+form a joint group, so controls and cases remain separate within each condition.
+The command instantiates metadata with audio loading disabled; configured
+boundary audits may still probe recordings. Resource providers are materialized
+through normal metadata iteration. All available matching Parquet files are
+read once, with statistics accumulated both globally and within each group.
+
+Each `groups` entry records its labels, indexed participant/segment counts,
+missing features, readable/empty/error counts, indexed bounded hours, and the
+same per-target distributions and participant summaries as the global report.
+Bounds describe the indexed segments, including those with missing features;
+whole recordings without explicit bounds have unknown duration. Overlapping
+intervals are summed, not deduplicated. `--limit` caps scanned feature files,
+while indexed counts and durations still describe the complete metadata index.
+
+For comparisons that should give each participant equal weight, use
+`features.<target>.speaker_variation.raw_valid.speaker_equal_mean` and
+`speaker_mean_percentiles`, plus the per-speaker moments. Pooled percentiles and
+valid-frame percentages remain frame weighted. `speakers_with_valid_frames`
+records the actual participant support for each target. The quantile budget
+applies independently to each target in each group, so memory grows with the
+number of strata; lower `--quantile-samples` for very many strata.
+
+Group labels are metadata, not verified diagnoses. The same participant may
+appear in several groups, so counts need not add up and comparisons are not
+necessarily independent. Differences are descriptive and may reflect recording
+conditions, age or other covariates. This command does not establish disease
+effects or perform significance tests.
